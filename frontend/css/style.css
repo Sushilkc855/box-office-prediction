@@ -1,14 +1,20 @@
-/* Custom minor resets & transitions */
-input[type=number]::-webkit-inner-spin-button, 
-input[type=number]::-webkit-outer-spin-button { 
-  -webkit-appearance: none; 
-  margin: 0; 
+/* Hide the browser's up/down arrows on number inputs. */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
-input[type=number] {
+
+input[type="number"] {
   -moz-appearance: textfield;
 }
 
 button:disabled {
   opacity: 0.6;
   cursor: wait;
+}
+
+/* Make the hidden attribute win over Tailwind display utilities. */
+[hidden] {
+  display: none !important;
 }

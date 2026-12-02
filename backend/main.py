@@ -1,50 +1,81 @@
-from pathlib import Path
+from contextlib import asynccontextmanager
+from pathlib import Path as FilePath
+from typing import AsyncIterator
 
-from fastapi import FastAPI
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, Path, Query, Request
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, field_validator
 
-WEEKEND_MULTIPLIER = 8
-MAX_PREVIEW_GROSS = 1_000_000_000
-FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+from backend.schemas import (
+    MAX_MOVIE_TITLE_LENGTH,
+    MovieDetails,
+    MovieSearchResponse,
+    WeekendEstimateRequest,
+    WeekendEstimateResponse,
+)
+from backend.services.box_office_estimator import estimate_weekend_gross
+from backend.services.tmdb_client import TMDBClient, TMDBConfigurationError, TMDBServiceError
 
-app = FastAPI(title="Box Office Estimator API")
+PROJECT_ROOT = FilePath(__file__).resolve().parent.parent
+FRONTEND_DIR = PROJECT_ROOT / "frontend"
+DEFAULT_SEARCH_RESULT_LIMIT = 3
+MAX_SEARCH_RESULT_LIMIT = 20
 
-
-class WeekendBoxOfficeRequest(BaseModel):
-    movie_title: str = Field(min_length=1, max_length=200)
-    preview_gross: float = Field(gt=0, allow_inf_nan=False)
-
-    @field_validator("movie_title", mode="before")
-    @classmethod
-    def trim_movie_title(cls, value: object) -> object:
-        return value.strip() if isinstance(value, str) else value
-
-    @field_validator("preview_gross")
-    @classmethod
-    def validate_preview_gross(cls, value: float) -> float:
-        if value > MAX_PREVIEW_GROSS:
-            raise ValueError("The estimate is too large. Enter a smaller preview amount.")
-        return value
+load_dotenv(PROJECT_ROOT / ".env")
 
 
-class WeekendBoxOfficeResponse(BaseModel):
-    movie_title: str
-    preview_gross: float
-    estimated_weekend_box_office: int
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    app.state.tmdb_client = TMDBClient()
+    yield
+    await app.state.tmdb_client.close()
 
 
-@app.post("/api/predict", response_model=WeekendBoxOfficeResponse)
-async def estimate_weekend_box_office(
-    request: WeekendBoxOfficeRequest,
-) -> WeekendBoxOfficeResponse:
-    estimated_gross = round(request.preview_gross * WEEKEND_MULTIPLIER)
-    return WeekendBoxOfficeResponse(
-        movie_title=request.movie_title,
-        preview_gross=request.preview_gross,
-        estimated_weekend_box_office=estimated_gross,
+app = FastAPI(title="Box Office Estimator API", lifespan=lifespan)
+
+
+def get_tmdb_client(request: Request) -> TMDBClient:
+    return request.app.state.tmdb_client
+
+
+@app.exception_handler(TMDBConfigurationError)
+async def handle_tmdb_configuration_error(_: Request, error: TMDBConfigurationError) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"detail": str(error)})
+
+
+@app.exception_handler(TMDBServiceError)
+async def handle_tmdb_service_error(_: Request, error: TMDBServiceError) -> JSONResponse:
+    return JSONResponse(status_code=error.status_code, content={"detail": str(error)})
+
+
+@app.get("/api/movies/search", response_model=MovieSearchResponse)
+async def search_movies(
+    query: str = Query(min_length=1, max_length=MAX_MOVIE_TITLE_LENGTH, pattern=r"\S"),
+    limit: int = Query(default=DEFAULT_SEARCH_RESULT_LIMIT, ge=1, le=MAX_SEARCH_RESULT_LIMIT),
+    tmdb_client: TMDBClient = Depends(get_tmdb_client),
+) -> MovieSearchResponse:
+    search_query = query.strip()
+    movies = await tmdb_client.search_movies(search_query, limit)
+    return MovieSearchResponse(query=search_query, results=movies)
+
+
+@app.get("/api/movies/{tmdb_id}", response_model=MovieDetails)
+async def get_movie_details(
+    tmdb_id: int = Path(gt=0),
+    tmdb_client: TMDBClient = Depends(get_tmdb_client),
+) -> MovieDetails:
+    return await tmdb_client.get_movie_details(tmdb_id)
+
+
+@app.post("/api/predict", response_model=WeekendEstimateResponse)
+async def predict_weekend_gross(estimate_request: WeekendEstimateRequest) -> WeekendEstimateResponse:
+    return WeekendEstimateResponse(
+        movie_title=estimate_request.movie_title,
+        tmdb_id=estimate_request.tmdb_id,
+        preview_gross_usd=estimate_request.preview_gross_usd,
+        estimated_weekend_gross_usd=estimate_weekend_gross(estimate_request.preview_gross_usd),
     )
 
 
-FRONTEND_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
