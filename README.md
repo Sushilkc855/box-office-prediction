@@ -14,8 +14,6 @@ A web app for estimating a movie's 3-day domestic opening weekend box office fro
 
 ```text
 box-office-prediction/
-├── .env                                 # Local secrets (git-ignored; holds TMDB_API_KEY)
-├── .env.example                         # Template for creating .env
 ├── .gitignore                           # Git ignore rules (.env, .venv, __pycache__, etc.)
 ├── README.md                            # Project documentation
 ├── backend/                             # FastAPI backend (API + static file server)
