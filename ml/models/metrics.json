@@ -1,0 +1,111 @@
+{
+  "version": "tmdb-gradient_boosting-2026-12-30",
+  "selected_model": "gradient_boosting",
+  "feature_set": "tmdb",
+  "training_rows": 522,
+  "sklearn_version": "1.6.1",
+  "holdout_definition": "trained on releases before 2025, tested on 2025+",
+  "interval_80pct_adjustment_range": [
+    0.748,
+    1.293
+  ],
+  "models": {
+    "baseline_8x": {
+      "holdout": {
+        "median_abs_pct_error": 17.6,
+        "mean_abs_pct_error": 27.4,
+        "mae_usd": 12119806,
+        "within_20_pct": 55.4,
+        "n": 101
+      },
+      "cross_validation": {
+        "median_abs_pct_error": 27.6,
+        "mean_abs_pct_error": 33.1,
+        "mae_usd": 19686341,
+        "within_20_pct": 37.5,
+        "n": 522
+      }
+    },
+    "median_multiplier": {
+      "holdout": {
+        "median_abs_pct_error": 36.9,
+        "mean_abs_pct_error": 47.1,
+        "mae_usd": 21810505,
+        "within_20_pct": 30.7,
+        "n": 101
+      },
+      "cross_validation": {
+        "median_abs_pct_error": 30.0,
+        "mean_abs_pct_error": 36.0,
+        "mae_usd": 22907472,
+        "within_20_pct": 35.1,
+        "n": 522
+      }
+    },
+    "ridge": {
+      "holdout": {
+        "median_abs_pct_error": 19.0,
+        "mean_abs_pct_error": 27.4,
+        "mae_usd": 10287221,
+        "within_20_pct": 55.4,
+        "n": 101
+      },
+      "cross_validation": {
+        "median_abs_pct_error": 15.0,
+        "mean_abs_pct_error": 22.3,
+        "mae_usd": 11621594,
+        "within_20_pct": 60.7,
+        "n": 522
+      }
+    },
+    "random_forest": {
+      "holdout": {
+        "median_abs_pct_error": 15.1,
+        "mean_abs_pct_error": 23.5,
+        "mae_usd": 7474274,
+        "within_20_pct": 65.3,
+        "n": 101
+      },
+      "cross_validation": {
+        "median_abs_pct_error": 16.0,
+        "mean_abs_pct_error": 21.8,
+        "mae_usd": 10951570,
+        "within_20_pct": 61.5,
+        "n": 522
+      }
+    },
+    "gradient_boosting": {
+      "holdout": {
+        "median_abs_pct_error": 13.5,
+        "mean_abs_pct_error": 21.9,
+        "mae_usd": 5940036,
+        "within_20_pct": 63.4,
+        "n": 101
+      },
+      "cross_validation": {
+        "median_abs_pct_error": 14.6,
+        "mean_abs_pct_error": 19.9,
+        "mae_usd": 9116430,
+        "within_20_pct": 65.9,
+        "n": 522
+      }
+    }
+  },
+  "top_features": {
+    "log_preview_gross": 0.3296,
+    "release_year": 0.2799,
+    "genre_Family": 0.1144,
+    "preview_hours_before_friday": 0.0988,
+    "day_of_year": 0.0461,
+    "runtime_minutes": 0.0189,
+    "distributor_Other": 0.0155,
+    "genre_Comedy": 0.013,
+    "month_cos": 0.0118,
+    "includes_early_screenings": 0.0111,
+    "rating_R": 0.01,
+    "month_sin": 0.0087,
+    "genre_Science Fiction": 0.006,
+    "rating_PG-13": 0.0054,
+    "distributor_Universal": 0.0047
+  }
+}

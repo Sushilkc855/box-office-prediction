@@ -11,6 +11,9 @@ venv/
 # Environment variables & keys
 .env
 
+# TMDB lookup cache (rebuilt by ml/enrich_tmdb.py)
+ml/data/tmdb_cache.json
+
 # OS / Editor
 .DS_Store
 .vscode/

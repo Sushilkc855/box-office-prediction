@@ -22,11 +22,16 @@ const elements = {
 
   estimateForm: document.getElementById("weekendEstimateForm"),
   previewGrossInput: document.getElementById("previewGrossInput"),
+  previewStartTimeSelect: document.getElementById("previewStartTimeSelect"),
+  distributorSelect: document.getElementById("distributorSelect"),
+  earlyScreeningsCheckbox: document.getElementById("earlyScreeningsCheckbox"),
   estimateButton: document.getElementById("weekendEstimateButton"),
   estimateError: document.getElementById("weekendEstimateError"),
   estimateResult: document.getElementById("weekendEstimateResult"),
   estimateMovieTitle: document.getElementById("weekendEstimateMovieTitle"),
-  estimateAmount: document.getElementById("weekendEstimateAmount")
+  estimateAmount: document.getElementById("weekendEstimateAmount"),
+  estimateRange: document.getElementById("weekendEstimateRange"),
+  estimateDetails: document.getElementById("weekendEstimateDetails")
 };
 
 const usdFormatter = new Intl.NumberFormat("en-US", {
@@ -41,7 +46,9 @@ let latestSearchRequestId = 0;
 elements.searchForm.addEventListener("submit", handleSearchSubmit);
 elements.changeMovieButton.addEventListener("click", showMovieSearch);
 elements.estimateForm.addEventListener("input", hideEstimateFeedback);
+elements.estimateForm.addEventListener("change", hideEstimateFeedback);
 elements.estimateForm.addEventListener("submit", handleEstimateSubmit);
+loadModelOptions();
 
 // Shared helpers
 
@@ -108,6 +115,26 @@ function formatReleaseDate(isoDate) {
   const releaseDate = new Date(`${isoDate}T00:00:00`);
   if (Number.isNaN(releaseDate.getTime())) return isoDate;
   return releaseDate.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+}
+
+// Estimate form options (kept in sync with the model via the API)
+
+function fillSelect(selectElement, values) {
+  selectElement.append(...values.map((value) => {
+    const option = buildElement("option", undefined, value);
+    option.value = value;
+    return option;
+  }));
+}
+
+async function loadModelOptions() {
+  try {
+    const options = await fetchJson("/api/model", undefined, "Could not load form options.");
+    fillSelect(elements.previewStartTimeSelect, options.preview_start_times);
+    fillSelect(elements.distributorSelect, options.distributors);
+  } catch {
+    // The selects keep their "Not sure" option; the model handles unknown values.
+  }
 }
 
 // Movie search
@@ -207,7 +234,7 @@ function showMovieDetails(movie) {
   const ratingWithVotes = movie.vote_count ? `${formatRating(movie)} (${movie.vote_count.toLocaleString()} votes)` : null;
   elements.detailsFacts.textContent = [
     movie.us_certification,
-    formatReleaseDate(movie.release_date),
+    formatReleaseDate(movie.us_release_date || movie.release_date),
     formatRuntime(movie.runtime_minutes),
     ratingWithVotes,
     movie.collection_name
@@ -220,7 +247,7 @@ function showMovieDetails(movie) {
   elements.detailsTmdbLink.href = movie.tmdb_url;
 
   hideEstimateFeedback();
-  elements.previewGrossInput.value = "";
+  elements.estimateForm.reset();
   elements.searchSection.hidden = true;
   elements.detailsSection.hidden = false;
   elements.previewGrossInput.focus();
@@ -248,7 +275,9 @@ function showEstimateError(message) {
 function setEstimateLoading(isLoading) {
   elements.estimateButton.textContent = isLoading ? "Calculating..." : "Calculate Weekend Box Office";
   elements.estimateButton.disabled = isLoading;
-  elements.previewGrossInput.disabled = isLoading;
+  for (const input of [elements.previewGrossInput, elements.previewStartTimeSelect, elements.distributorSelect, elements.earlyScreeningsCheckbox]) {
+    input.disabled = isLoading;
+  }
 }
 
 async function handleEstimateSubmit(event) {
@@ -275,13 +304,22 @@ async function handleEstimateSubmit(event) {
         body: JSON.stringify({
           movie_title: selectedMovie.title,
           tmdb_id: selectedMovie.tmdb_id,
-          preview_gross_usd: previewGrossUsd
+          preview_gross_usd: previewGrossUsd,
+          preview_start_time: elements.previewStartTimeSelect.value || null,
+          distributor: elements.distributorSelect.value || null,
+          includes_early_screenings: elements.earlyScreeningsCheckbox.checked
         })
       },
       "Check the preview amount and try again."
     );
     elements.estimateMovieTitle.textContent = estimate.movie_title;
     elements.estimateAmount.textContent = usdFormatter.format(estimate.estimated_weekend_gross_usd);
+    const hasRange = estimate.low_estimate_usd !== null && estimate.high_estimate_usd !== null;
+    elements.estimateRange.textContent = hasRange
+      ? `Likely range: ${usdFormatter.format(estimate.low_estimate_usd)} – ${usdFormatter.format(estimate.high_estimate_usd)}`
+      : "";
+    elements.estimateRange.hidden = !hasRange;
+    elements.estimateDetails.textContent = `${estimate.multiplier.toFixed(2)}× the preview gross · model ${estimate.model_version}`;
     elements.estimateResult.hidden = false;
   } catch (error) {
     showEstimateError(error.message);

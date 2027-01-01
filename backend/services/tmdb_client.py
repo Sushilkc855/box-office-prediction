@@ -56,20 +56,33 @@ def parse_release_year(release_date: Optional[str]) -> Optional[int]:
     return int(year_text) if len(year_text) == 4 and year_text.isdigit() else None
 
 
+def _us_releases_theatrical_first(release_dates_payload: JsonObject) -> list[JsonObject]:
+    for country_releases in release_dates_payload.get("results", []):
+        if country_releases.get("iso_3166_1") == US_COUNTRY_CODE:
+            return sorted(
+                country_releases.get("release_dates", []),
+                key=lambda release: release.get("type") != THEATRICAL_RELEASE_TYPE,
+            )
+    return []
+
+
 def find_us_certification(release_dates_payload: JsonObject) -> Optional[str]:
     """Return the US age rating (e.g. PG-13), preferring the theatrical release."""
-    for country_releases in release_dates_payload.get("results", []):
-        if country_releases.get("iso_3166_1") != US_COUNTRY_CODE:
-            continue
-        releases_theatrical_first = sorted(
-            country_releases.get("release_dates", []),
-            key=lambda release: release.get("type") != THEATRICAL_RELEASE_TYPE,
-        )
-        for release in releases_theatrical_first:
-            certification = (release.get("certification") or "").strip()
-            if certification:
-                return certification
+    for release in _us_releases_theatrical_first(release_dates_payload):
+        certification = (release.get("certification") or "").strip()
+        if certification:
+            return certification
     return None
+
+
+def find_us_theatrical_date(release_dates_payload: JsonObject) -> Optional[str]:
+    """Return the earliest US theatrical release date (YYYY-MM-DD), if TMDB has one."""
+    theatrical_dates = sorted(
+        (release.get("release_date") or "")[:10]
+        for release in _us_releases_theatrical_first(release_dates_payload)
+        if release.get("type") == THEATRICAL_RELEASE_TYPE and release.get("release_date")
+    )
+    return theatrical_dates[0] if theatrical_dates else None
 
 
 class TMDBClient:
@@ -83,10 +96,13 @@ class TMDBClient:
     async def close(self) -> None:
         await self._http_client.aclose()
 
-    async def search_movies(self, query: str, result_limit: int) -> list[MovieSearchResult]:
-        search_payload = await self._request_json(
-            "/search/movie", {"query": query, "include_adult": "false", "page": 1}
-        )
+    async def search_movies(
+        self, query: str, result_limit: int, release_year: Optional[int] = None
+    ) -> list[MovieSearchResult]:
+        search_params: JsonObject = {"query": query, "include_adult": "false", "page": 1}
+        if release_year:
+            search_params["year"] = release_year  # matches any release (incl. US) in that year
+        search_payload = await self._request_json("/search/movie", search_params)
         genre_names_by_id = await self._get_genre_names_by_id()
         return [
             self._to_search_result(movie_payload, genre_names_by_id)
@@ -98,6 +114,12 @@ class TMDBClient:
             f"/movie/{tmdb_id}", {"append_to_response": "release_dates"}
         )
         collection = movie_payload.get("belongs_to_collection") or {}
+        release_dates_payload = movie_payload.get("release_dates") or {}
+        us_release_date = find_us_theatrical_date(release_dates_payload)
+        own_release_date = us_release_date or movie_payload.get("release_date") or None
+        is_sequel = bool(collection.get("id")) and await self._has_earlier_collection_part(
+            collection["id"], movie_payload["id"], own_release_date
+        )
         return MovieDetails(
             tmdb_id=movie_payload["id"],
             title=self._get_title(movie_payload),
@@ -107,7 +129,9 @@ class TMDBClient:
             release_year=parse_release_year(movie_payload.get("release_date")),
             runtime_minutes=movie_payload.get("runtime") or None,
             genres=[genre["name"] for genre in movie_payload.get("genres", [])],
-            us_certification=find_us_certification(movie_payload.get("release_dates") or {}),
+            us_certification=find_us_certification(release_dates_payload),
+            us_release_date=us_release_date,
+            is_sequel=is_sequel,
             release_status=movie_payload.get("status"),
             vote_average=movie_payload.get("vote_average"),
             vote_count=movie_payload.get("vote_count"),
@@ -118,6 +142,25 @@ class TMDBClient:
             poster_url=build_image_url(movie_payload.get("poster_path"), POSTER_IMAGE_SIZE),
             backdrop_url=build_image_url(movie_payload.get("backdrop_path"), BACKDROP_IMAGE_SIZE),
             tmdb_url=f"{TMDB_MOVIE_PAGE_URL}/{movie_payload['id']}",
+        )
+
+    async def _has_earlier_collection_part(
+        self, collection_id: int, movie_id: int, release_date: Optional[str]
+    ) -> bool:
+        """True if another film in the same TMDB collection was released before this one.
+
+        Collections list every film in a franchise, including the original, so
+        "belongs to a collection" alone would wrongly mark first films as sequels.
+        """
+        if not release_date:
+            return False
+        try:
+            collection_payload = await self._request_json(f"/collection/{collection_id}")
+        except TMDBServiceError:
+            return False  # sequel status is a nice-to-have; don't fail the whole details request
+        return any(
+            part.get("id") != movie_id and (part.get("release_date") or "9999") < release_date
+            for part in collection_payload.get("parts", [])
         )
 
     async def _get_genre_names_by_id(self) -> dict[int, str]:

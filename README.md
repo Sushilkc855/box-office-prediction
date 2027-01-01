@@ -5,7 +5,7 @@ A web app for estimating a movie's 3-day domestic opening weekend box office fro
 ## Roadmap
 
 1. **Movie Lookup via TMDB API (Done)** — Search for a movie, choose from the top matching results (poster, year, genres, rating), and view full movie details.
-2. **Box Office Prediction Model (Planned)** — Replace the fixed `8×` baseline multiplier with a trained model using movie features (genre, age rating, runtime, franchise, release window) and Thursday preview gross.
+2. **Box Office Prediction Model (Done)** — A gradient-boosting model trained on 522 openings predicts the weekend ÷ preview multiplier from preview gross, release timing, preview start time, distributor and TMDB details (genre, age rating, runtime, sequel). See [Training the Model](#training-the-model).
 3. **LLM Research Layer (Planned)** — Combine the model prediction with online research (reviews, CinemaScore, Friday trends, competition) to produce an adjusted estimate with cited reasoning.
 
 ---
@@ -15,6 +15,8 @@ A web app for estimating a movie's 3-day domestic opening weekend box office fro
 ```text
 box-office-prediction/
 ├── .gitignore                           # Git ignore rules (.env, .venv, __pycache__, etc.)
+├── .dockerignore                        # Files left out of the container image
+├── Dockerfile                           # Container image for Google Cloud Run
 ├── README.md                            # Project documentation
 ├── backend/                             # FastAPI backend (API + static file server)
 │   ├── __init__.py                      # Marks backend/ as a Python package
@@ -23,14 +25,27 @@ box-office-prediction/
 │   ├── schemas.py                       # Pydantic request/response models and validation rules
 │   └── services/                        # Business logic and external API integrations
 │       ├── __init__.py                  # Marks backend/services/ as a Python package
-│       ├── box_office_estimator.py      # Opening weekend calculation (8× baseline)
+│       ├── box_office_estimator.py      # Loads the trained model and makes predictions (8× fallback)
+│       ├── model_features.py            # Feature engineering shared by training and the API
 │       └── tmdb_client.py               # Async HTTP client for TMDB search and movie details
-└── frontend/                            # Static client UI served by FastAPI
-    ├── index.html                       # Single-page HTML layout (Tailwind CSS via CDN)
-    ├── css/
-    │   └── style.css                    # Minor custom CSS overrides (number inputs, [hidden])
-    └── js/
-        └── app.js                       # Search flow, movie details rendering, and estimate form logic
+├── frontend/                            # Static client UI served by FastAPI
+│   ├── index.html                       # Single-page HTML layout (Tailwind CSS via CDN)
+│   ├── css/
+│   │   └── style.css                    # Minor custom CSS overrides (number inputs, [hidden])
+│   └── js/
+│       └── app.js                       # Search flow, movie details rendering, and estimate form logic
+├── ml/                                  # Model training (not needed at runtime except ml/models/)
+│   ├── data/
+│   │   ├── us_box_office_previews.csv       # Raw training data (preview + daily grosses)
+│   │   ├── us_box_office_previews_tmdb.csv  # Same data matched to TMDB (genres, rating, runtime, sequel)
+│   │   └── tmdb_overrides.csv               # Manual TMDB id fixes for titles that don't match automatically
+│   ├── enrich_tmdb.py                   # Matches each movie to TMDB and writes the enriched CSV
+│   ├── train.py                         # Trains, evaluates and saves the model
+│   ├── requirements.txt                 # Training-only extras (pandas, pytest)
+│   └── models/
+│       ├── weekend_model.joblib         # Trained model bundle loaded by the API
+│       └── metrics.json                 # Evaluation report (vs the 8× baseline)
+└── tests/                               # pytest tests for features and /api/predict
 ```
 
 ---
@@ -50,20 +65,21 @@ box-office-prediction/
 - **`backend/main.py`** — Application entry point:
   - Loads `.env` and manages the `TMDBClient` lifecycle (`lifespan`) so the async HTTP client is created on startup and cleanly closed on shutdown.
   - Registers global exception handlers for `TMDBConfigurationError` (`503`) and `TMDBServiceError` (`404`, `429`, `502`).
-  - Exposes the REST endpoints (`/api/movies/search`, `/api/movies/{tmdb_id}`, `/api/predict`) using FastAPI dependency injection (`get_tmdb_client`).
+  - Exposes the REST endpoints (`/api/movies/search`, `/api/movies/{tmdb_id}`, `/api/predict`, `/api/model`) using FastAPI dependency injection (`get_tmdb_client`).
   - Mounts `frontend/` at `/` so one server handles both the UI and the API.
 - **`backend/schemas.py`** — Defines the data contracts and input validation using Pydantic:
   - `MovieSearchResult` / `MovieSearchResponse` — Shape of search results returned to the UI.
   - `MovieDetails` — Full movie metadata (genres, runtime, US age rating, budget, revenue, collection/franchise, images, TMDB link).
   - `WeekendEstimateRequest` / `WeekendEstimateResponse` — Validates `movie_title`, optional `tmdb_id`, and `preview_gross_usd` (must be positive and ≤ $1,000,000,000).
-- **`backend/requirements.txt`** — Lists Python packages (`fastapi`, `uvicorn`, `pydantic`, `httpx`, `python-dotenv`).
+- **`backend/requirements.txt`** — Lists Python packages (`fastapi`, `uvicorn`, `pydantic`, `httpx`, `python-dotenv`, plus pinned `scikit-learn`/`numpy`/`scipy`/`joblib` for the model).
 - **`backend/services/__init__.py`** — Marks `backend/services` as a Python package.
 - **`backend/services/tmdb_client.py`** — Async client (`TMDBClient`) wrapping TMDB v3 endpoints with `httpx.AsyncClient`:
   - Supports both TMDB **v4 API Read Access Tokens** (Bearer header, auto-detected by `eyJ` prefix) and **v3 API Keys** (`api_key` query param).
   - `search_movies(query, result_limit)` — Queries `/search/movie`, resolves genre IDs to names using an in-memory cache (`_get_genre_names_by_id`), and returns `MovieSearchResult` objects.
   - `get_movie_details(tmdb_id)` — Queries `/movie/{id}?append_to_response=release_dates`, extracts the US theatrical age rating (`find_us_certification`), and returns a `MovieDetails` object.
   - Keeps the TMDB credential strictly on the server — it is never sent to the browser.
-- **`backend/services/box_office_estimator.py`** — Contains `estimate_weekend_gross(preview_gross_usd)`, which currently multiplies the preview gross by `PREVIEW_TO_WEEKEND_MULTIPLIER` (`8`) and rounds to the nearest dollar. Isolated here so it can be swapped out for a trained ML model in Step 2 without changing routes or the frontend.
+- **`backend/services/box_office_estimator.py`** — `WeekendModel` loads `ml/models/weekend_model.joblib` on startup and returns the estimate, an 80% likely range, the implied multiplier and the model version. If the model file is missing it falls back to the `8×` baseline.
+- **`backend/services/model_features.py`** — Turns a movie (preview gross, release date, preview start time, distributor, genres, rating, runtime, sequel) into model inputs. Used by both `ml/train.py` and the API, so training and live predictions always build features the same way.
 
 ### Frontend (`frontend/`)
 
@@ -84,7 +100,7 @@ box-office-prediction/
 
 1. User enters a title (e.g. `Dune`) and clicks **Search** → Frontend calls `GET /api/movies/search?query=Dune&limit=3` → Backend queries TMDB `/search/movie` (and `/genre/movie/list` once, then caches it) → Frontend renders up to 3 movie cards.
 2. User clicks a movie card → Frontend calls `GET /api/movies/{tmdb_id}` → Backend queries TMDB `/movie/{id}` → Frontend displays full movie details and reveals the preview gross input.
-3. User enters a Thursday preview gross and clicks **Calculate Weekend Box Office** → Frontend calls `POST /api/predict` → Backend runs `estimate_weekend_gross` → Frontend displays the formatted USD estimate.
+3. User enters a Thursday preview gross (plus optional preview start time, distributor and early-screenings checkbox) and clicks **Calculate Weekend Box Office** → Frontend calls `POST /api/predict` → Backend fetches the movie's TMDB details, builds the features and runs the trained model → Frontend displays the estimate and likely range.
 
 ---
 
@@ -156,15 +172,18 @@ Fetch full details for a single movie by its positive integer TMDB ID. Returns g
 
 ### `POST /api/predict`
 
-Calculate the estimated opening weekend gross from a Thursday preview gross.
+Estimate the 3-day opening weekend gross from a Thursday preview gross. Only `movie_title` and `preview_gross_usd` are required; `tmdb_id` lets the model use genre, rating, runtime, release date and sequel status. `preview_start_time` and `distributor` must be one of the values from `GET /api/model`.
 
-**Request (`tmdb_id` is optional):**
+**Request:**
 
 ```json
 {
   "movie_title": "Dune: Part Two",
   "tmdb_id": 693134,
-  "preview_gross_usd": 12000000
+  "preview_gross_usd": 12000000,
+  "preview_start_time": "3PM THU",
+  "distributor": "Warner Bros.",
+  "includes_early_screenings": false
 }
 ```
 
@@ -175,9 +194,18 @@ Calculate the estimated opening weekend gross from a Thursday preview gross.
   "movie_title": "Dune: Part Two",
   "tmdb_id": 693134,
   "preview_gross_usd": 12000000,
-  "estimated_weekend_gross_usd": 96000000
+  "estimated_weekend_gross_usd": 81000000,
+  "low_estimate_usd": 60600000,
+  "high_estimate_usd": 104700000,
+  "multiplier": 6.75,
+  "model_version": "tmdb-gradient_boosting-2026-12-30",
+  "uses_tmdb_features": true
 }
 ```
+
+### `GET /api/model`
+
+Returns the allowed `preview_start_times`, `distributors` and the current `model_version` (used to fill the form's dropdowns).
 
 ### Error Responses
 
@@ -188,6 +216,46 @@ Calculate the estimated opening weekend gross from a Thursday preview gross.
 | `429` | TMDB rate limit reached |
 | `502` | TMDB rejected the API key or could not be reached |
 | `503` | `TMDB_API_KEY` is missing from `.env` |
+
+---
+
+## Training the Model
+
+```bash
+pip install -r backend/requirements.txt -r ml/requirements.txt
+python -m ml.enrich_tmdb              # match movies to TMDB (needs TMDB_API_KEY; cached after the first run)
+python -m ml.train --features tmdb    # train, compare models, save ml/models/weekend_model.joblib
+python -m pytest tests                # check features and the API
+```
+
+- **Target:** `log(weekend_1 ÷ preview)`; the prediction is multiplied back by the preview gross.
+- **Evaluation:** trained on releases before 2025 and tested on 2025–2026 (the "holdout"), plus repeated 5-fold cross-validation. The model doing best on the holdout is saved, retrained on all rows. Results are in `ml/models/metrics.json`.
+- **Adding new movies:** append rows to `ml/data/us_box_office_previews.csv`, then rerun the two commands above. Fix wrong TMDB matches in `ml/data/tmdb_overrides.csv`.
+- **Limitations:** every training movie opened on a Friday, so estimates for Wednesday openings (e.g. Thanksgiving) are less reliable. `scikit-learn` is pinned in `backend/requirements.txt` because a saved model may not load in a different version.
+
+## Deploying to Google Cloud Run
+
+Requires the [gcloud CLI](https://cloud.google.com/sdk/docs/install) and a Google Cloud project with billing enabled.
+
+```bash
+gcloud auth login
+gcloud config set project YOUR_PROJECT_ID
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com secretmanager.googleapis.com
+
+# Store the TMDB key as a secret instead of shipping .env
+printf '%s' 'YOUR_TMDB_KEY' | gcloud secrets create tmdb-api-key --data-file=-
+PROJECT_NUMBER=$(gcloud projects describe YOUR_PROJECT_ID --format='value(projectNumber)')
+gcloud secrets add-iam-policy-binding tmdb-api-key \
+  --member="serviceAccount:${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" \
+  --role=roles/secretmanager.secretAccessor
+
+# Build from the Dockerfile and deploy
+gcloud run deploy box-office-estimator --source . --region us-central1 \
+  --allow-unauthenticated --memory 512Mi --max-instances 2 \
+  --set-secrets TMDB_API_KEY=tmdb-api-key:latest
+```
+
+The command prints the public URL. Redeploy after retraining by running the last command again.
 
 ---
 
