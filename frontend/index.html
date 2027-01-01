@@ -57,6 +57,27 @@
             placeholder="12000000"
             class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500" />
         </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
+          <div class="space-y-2">
+            <label for="previewStartTimeSelect" class="block text-xs font-semibold uppercase tracking-wider text-slate-400">Previews Started</label>
+            <select id="previewStartTimeSelect" name="preview_start_time"
+              class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500">
+              <option value="">Not sure</option>
+            </select>
+          </div>
+          <div class="space-y-2">
+            <label for="distributorSelect" class="block text-xs font-semibold uppercase tracking-wider text-slate-400">Distributor</label>
+            <select id="distributorSelect" name="distributor"
+              class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500">
+              <option value="">Not sure</option>
+            </select>
+          </div>
+        </div>
+        <label class="flex items-start gap-2 mb-4 text-xs text-slate-400 cursor-pointer">
+          <input id="earlyScreeningsCheckbox" name="includes_early_screenings" type="checkbox"
+            class="mt-0.5 accent-indigo-500" />
+          <span>Preview gross includes earlier fan screenings or sneaks (e.g. Wednesday or Monday)</span>
+        </label>
         <button id="weekendEstimateButton" type="submit"
           class="w-full bg-emerald-600 hover:bg-emerald-500 transition py-3 rounded-lg text-sm font-bold text-white tracking-wide shadow-lg shadow-emerald-950/50">
           Calculate Weekend Box Office
@@ -66,8 +87,10 @@
 
       <section id="weekendEstimateResult" aria-live="polite" hidden class="mt-6 p-5 bg-emerald-950/30 border border-emerald-800/40 rounded-xl text-center">
         <h3 id="weekendEstimateMovieTitle" class="text-sm font-semibold text-slate-100 mb-2"></h3>
-        <p class="text-[11px] font-bold uppercase tracking-widest text-emerald-400">Estimated Weekend Box Office (8×)</p>
+        <p class="text-[11px] font-bold uppercase tracking-widest text-emerald-400">Estimated 3-Day Opening Weekend</p>
         <p id="weekendEstimateAmount" class="text-3xl font-black text-emerald-300 mt-1"></p>
+        <p id="weekendEstimateRange" class="text-sm text-slate-300 mt-2"></p>
+        <p id="weekendEstimateDetails" class="text-[11px] text-slate-500 mt-2"></p>
       </section>
     </section>
 

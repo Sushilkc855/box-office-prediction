@@ -1,0 +1,4 @@
+# Training-only extras, installed on top of the backend requirements:
+#   .venv/bin/pip install -r backend/requirements.txt -r ml/requirements.txt
+pandas>=2.2
+pytest>=8.0
